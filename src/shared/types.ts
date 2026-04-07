@@ -4,7 +4,7 @@ export type ImageFormat = 'png' | 'jpg' | 'bmp';
 export type VideoFormat = 'webm';
 export type VideoResolution = 'native' | '4k' | '1080p' | '720p';
 export type ScheduleMode = 'delay' | 'at' | 'recurring';
-export type AnnotationTool = 'arrow' | 'rectangle' | 'circle' | 'text' | 'highlight' | 'freehand' | 'line';
+export type AnnotationTool = 'select' | 'arrow' | 'rectangle' | 'circle' | 'text' | 'highlight' | 'freehand' | 'line' | 'step';
 
 export interface CaptureRecord {
   id: string;
@@ -131,6 +131,7 @@ export const IPC_CHANNELS = {
   HISTORY_DELETE: 'history:delete',
   OPEN_ANNOTATOR: 'annotator:open',
   SAVE_ANNOTATED: 'annotator:save',
+  READ_IMAGE: 'image:read',
   GET_DISK_SPACE: 'system:disk-space',
   SHOW_MAIN_WINDOW: 'window:show-main',
   MINIMIZE_TO_TRAY: 'window:minimize-tray',

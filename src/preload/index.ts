@@ -24,6 +24,7 @@ const IPC = {
   HISTORY_GET: 'history:get',
   OPEN_ANNOTATOR: 'annotator:open',
   SAVE_ANNOTATED: 'annotator:save',
+  READ_IMAGE: 'image:read',
   GET_DISK_SPACE: 'system:disk-space',
   SHOW_MAIN_WINDOW: 'window:show-main',
   MINIMIZE_TO_TRAY: 'window:minimize-tray',
@@ -56,6 +57,7 @@ const electronAPI = {
   // Scroll capture
   scrollStart: (sourceId: string) => ipcRenderer.invoke(IPC.SCROLL_START, sourceId),
   scrollSendFrame: (frameData: ArrayBuffer) => ipcRenderer.invoke(IPC.SCROLL_FRAME, frameData),
+  scrollSimulate: () => ipcRenderer.invoke('scroll:simulate'),
   scrollDone: () => ipcRenderer.invoke(IPC.SCROLL_DONE),
 
   // Schedule
@@ -83,6 +85,7 @@ const electronAPI = {
   // Annotator
   openAnnotator: (imagePath: string) => ipcRenderer.invoke(IPC.OPEN_ANNOTATOR, imagePath),
   saveAnnotated: (imagePath: string, dataUrl: string) => ipcRenderer.invoke(IPC.SAVE_ANNOTATED, imagePath, dataUrl),
+  readImage: (imagePath: string): Promise<string | null> => ipcRenderer.invoke(IPC.READ_IMAGE, imagePath),
 
   // System
   getDiskSpace: (path: string) => ipcRenderer.invoke(IPC.GET_DISK_SPACE, path),
@@ -91,6 +94,8 @@ const electronAPI = {
   // Window
   showMainWindow: () => ipcRenderer.invoke(IPC.SHOW_MAIN_WINDOW),
   minimizeToTray: () => ipcRenderer.invoke(IPC.MINIMIZE_TO_TRAY),
+  maximizeToggle: (): Promise<boolean> => ipcRenderer.invoke('window:maximize-toggle'),
+  isMaximized: (): Promise<boolean> => ipcRenderer.invoke('window:is-maximized'),
   closeApp: () => ipcRenderer.invoke(IPC.CLOSE_APP),
 
   // Generic event listener

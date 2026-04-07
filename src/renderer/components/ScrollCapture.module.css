@@ -229,3 +229,46 @@
   box-shadow: var(--shadow-accent);
   transform: translateY(-1px);
 }
+
+/* Action row */
+.actionRow {
+  display: flex;
+  gap: 8px;
+}
+
+.actionRow .startBtn {
+  flex: 1;
+}
+
+.refreshBtn {
+  padding: 10px 16px;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  font-size: 13px;
+  cursor: pointer;
+  transition: all var(--transition-fast);
+}
+
+.refreshBtn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  border-color: var(--border-accent);
+}
+
+/* Error */
+.errorBox {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 24px;
+  text-align: center;
+}
+
+.errorText {
+  font-size: 13px;
+  color: var(--danger);
+  line-height: 1.6;
+}

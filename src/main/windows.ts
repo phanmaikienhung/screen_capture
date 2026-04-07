@@ -54,6 +54,14 @@ export function createMainWindow(): BrowserWindow {
     },
   });
 
+  // Grant media permissions for desktop capture (getUserMedia with chromeMediaSource)
+  mainWindow.webContents.session.setPermissionRequestHandler((_wc, permission, callback) => {
+    callback(true);
+  });
+  mainWindow.webContents.session.setPermissionCheckHandler(() => {
+    return true;
+  });
+
   mainWindow.loadURL(getRendererUrl());
 
   mainWindow.once('ready-to-show', () => {

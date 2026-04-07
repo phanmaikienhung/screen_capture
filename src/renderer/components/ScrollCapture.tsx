@@ -9,11 +9,13 @@ interface ScrollCaptureProps {
 function ScrollCapture({ onBack }: ScrollCaptureProps) {
   const [sources, setSources] = useState<ScreenSource[]>([]);
   const [selectedSource, setSelectedSource] = useState('');
-  const [phase, setPhase] = useState<'select' | 'capturing' | 'done'>('select');
+  const [phase, setPhase] = useState<'select' | 'capturing' | 'done' | 'error'>('select');
   const [frameCount, setFrameCount] = useState(0);
-  const [scrollCount, setScrollCount] = useState(10);
+  const [maxScrolls, setMaxScrolls] = useState(30);
   const [scrollDelay, setScrollDelay] = useState(500);
   const [resultPath, setResultPath] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [statusText, setStatusText] = useState('');
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -27,8 +29,14 @@ function ScrollCapture({ onBack }: ScrollCaptureProps) {
   }, []);
 
   async function loadSources() {
-    const srcs = await window.electronAPI.getSources();
-    setSources(srcs.filter((s: ScreenSource) => !s.isScreen)); // Only windows for scroll capture
+    try {
+      const srcs = await window.electronAPI.getSources();
+      setSources(srcs.filter((s: ScreenSource) => !s.isScreen));
+    } catch (err) {
+      console.error('Failed to load sources:', err);
+      setErrorMsg('Failed to load window list. Please try again.');
+      setPhase('error');
+    }
   }
 
   function stopStream() {
@@ -44,6 +52,7 @@ function ScrollCapture({ onBack }: ScrollCaptureProps) {
 
     setPhase('capturing');
     setFrameCount(0);
+    setErrorMsg('');
 
     try {
       await window.electronAPI.scrollStart(selectedSource);
@@ -62,51 +71,123 @@ function ScrollCapture({ onBack }: ScrollCaptureProps) {
       });
 
       streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play();
+      const video = videoRef.current;
+      if (!video) {
+        stopStream();
+        setPhase('select');
+        return;
       }
+
+      video.srcObject = stream;
+      await video.play();
+
+      // Wait for video to actually produce frames (with timeout)
+      await new Promise<void>((resolve, reject) => {
+        const timeout = setTimeout(() => reject(new Error('Video stream timeout')), 5000);
+        if (video.videoWidth > 0 && video.videoHeight > 0) {
+          clearTimeout(timeout);
+          resolve();
+        } else {
+          const onReady = () => {
+            clearTimeout(timeout);
+            video.removeEventListener('loadeddata', onReady);
+            resolve();
+          };
+          video.addEventListener('loadeddata', onReady);
+        }
+      });
 
       captureActiveRef.current = true;
 
-      // Capture frames with scrolling
-      for (let i = 0; i < scrollCount && captureActiveRef.current; i++) {
+      // Capture first frame (full window), then scroll + capture only new content
+      let capturedFrames = 0;
+      let reachedBottom = false;
+
+      for (let i = 0; i < maxScrolls && captureActiveRef.current; i++) {
+        // For all frames after the first: scroll the target window first
+        if (i > 0) {
+          setStatusText('Scrolling...');
+          try {
+            await window.electronAPI.scrollSimulate();
+          } catch (e) {
+            console.warn('Scroll simulate failed:', e);
+          }
+        }
+
+        // Wait for content to settle after scroll
         await new Promise((r) => setTimeout(r, scrollDelay));
 
         if (!captureActiveRef.current) break;
 
-        // Capture current frame from video
-        const video = videoRef.current;
-        if (!video) break;
+        // Ensure video still has valid dimensions
+        if (!video || video.videoWidth === 0 || video.videoHeight === 0) break;
 
-        const canvas = document.createElement('canvas');
-        canvas.width = video.videoWidth;
-        canvas.height = video.videoHeight;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) break;
+        setStatusText(i === 0 ? 'Capturing first frame...' : 'Capturing new content...');
 
-        ctx.drawImage(video, 0, 0);
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = video.videoWidth;
+          canvas.height = video.videoHeight;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) continue;
 
-        const blob = await new Promise<Blob | null>((resolve) =>
-          canvas.toBlob(resolve, 'image/png')
-        );
+          ctx.drawImage(video, 0, 0);
 
-        if (blob) {
-          const buffer = await blob.arrayBuffer();
-          await window.electronAPI.scrollSendFrame(buffer);
-          setFrameCount((c) => c + 1);
+          const blob = await new Promise<Blob | null>((resolve) =>
+            canvas.toBlob(resolve, 'image/png'),
+          );
+
+          if (blob && blob.size > 0) {
+            const buffer = await blob.arrayBuffer();
+            const result = await window.electronAPI.scrollSendFrame(buffer) as { isNew: boolean };
+
+            if (result && result.isNew) {
+              capturedFrames++;
+              setFrameCount(capturedFrames);
+            } else if (i > 0) {
+              // Frame is identical to previous — reached bottom of page
+              setStatusText('Bottom reached, finishing...');
+              reachedBottom = true;
+              break;
+            }
+          }
+        } catch (frameErr) {
+          console.warn('Frame capture error, skipping:', frameErr);
         }
       }
 
       // Finish
       stopStream();
-      const path = await window.electronAPI.scrollDone();
-      setResultPath(path as string | null);
-      setPhase('done');
-    } catch (err) {
+
+      if (capturedFrames === 0) {
+        setErrorMsg('No frames were captured. The window may have been closed or inaccessible.');
+        setPhase('error');
+        return;
+      }
+
+      setStatusText(reachedBottom
+        ? `Done! Reached bottom after ${capturedFrames} frames. Stitching...`
+        : `Captured ${capturedFrames} frames. Stitching...`);
+
+      const resultFilePath = await window.electronAPI.scrollDone();
+      if (resultFilePath) {
+        setResultPath(resultFilePath as string);
+        setPhase('done');
+      } else {
+        setErrorMsg('Failed to stitch frames. Please try again with different settings.');
+        setPhase('error');
+      }
+    } catch (err: any) {
       console.error('Scroll capture failed:', err);
       stopStream();
-      setPhase('select');
+      const msg =
+        err?.message?.includes('Permission') || err?.message?.includes('NotAllowed')
+          ? 'Screen capture permission denied. Please grant access.'
+          : err?.message?.includes('timeout')
+            ? 'The window did not produce any video frames. Try selecting a different window.'
+            : `Capture failed: ${err?.message || 'Unknown error'}`;
+      setErrorMsg(msg);
+      setPhase('error');
     }
   }
 
@@ -116,73 +197,122 @@ function ScrollCapture({ onBack }: ScrollCaptureProps) {
     setPhase('select');
   }
 
+  // ── Error phase ──────────────────────────────────────────────
+
+  if (phase === 'error') {
+    return (
+      <div className={styles.setup}>
+        <div className={styles.header}>
+          <button className={styles.backBtn} onClick={onBack}>
+            &larr; Back
+          </button>
+          <h2 className={styles.title}>Scrolling Capture</h2>
+        </div>
+        <div className={styles.errorBox}>
+          <p className={styles.errorText}>{errorMsg}</p>
+          <button
+            className={styles.startBtn}
+            onClick={() => {
+              setPhase('select');
+              setErrorMsg('');
+              loadSources();
+            }}
+          >
+            Try Again
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  // ── Capturing phase ──────────────────────────────────────────
+
   if (phase === 'capturing') {
     return (
       <div className={styles.capturing}>
         <video ref={videoRef} className={styles.preview} muted />
         <div className={styles.captureStatus}>
-          Capturing frames: {frameCount} / {scrollCount}
+          Frames captured: {frameCount} (max {maxScrolls} scrolls)
         </div>
         <div className={styles.progressBar}>
-          <div className={styles.progress} style={{ width: `${(frameCount / scrollCount) * 100}%` }} />
+          <div
+            className={styles.progress}
+            style={{ width: `${(frameCount / maxScrolls) * 100}%` }}
+          />
         </div>
-        <button className={styles.cancelBtn} onClick={cancelCapture}>Cancel</button>
+        <p className={styles.hint}>{statusText || 'Auto-scrolling and capturing...'}</p>
+        <button className={styles.cancelBtn} onClick={cancelCapture}>
+          Cancel
+        </button>
       </div>
     );
   }
+
+  // ── Done phase ───────────────────────────────────────────────
 
   if (phase === 'done') {
     return (
       <div className={styles.done}>
         <h3>Scroll Capture Complete</h3>
         <p className={styles.info}>{frameCount} frames stitched</p>
-        {resultPath && (
-          <p className={styles.path}>Saved: {resultPath}</p>
-        )}
+        {resultPath && <p className={styles.path}>Saved: {resultPath}</p>}
         <div className={styles.doneActions}>
           {resultPath && (
-            <button className={styles.editBtn} onClick={() => window.electronAPI.openAnnotator(resultPath)}>
+            <button
+              className={styles.editBtn}
+              onClick={() => window.electronAPI.openAnnotator(resultPath)}
+            >
               Edit
             </button>
           )}
-          <button className={styles.backBtn} onClick={onBack}>Done</button>
+          <button className={styles.backBtn} onClick={onBack}>
+            Done
+          </button>
         </div>
       </div>
     );
   }
 
+  // ── Select phase ─────────────────────────────────────────────
+
   return (
     <div className={styles.setup}>
       <div className={styles.header}>
-        <button className={styles.backBtn} onClick={onBack}>&larr; Back</button>
+        <button className={styles.backBtn} onClick={onBack}>
+          &larr; Back
+        </button>
         <h2 className={styles.title}>Scrolling Capture</h2>
       </div>
 
       <div className={styles.field}>
         <label className={styles.label}>Select Window</label>
-        <div className={styles.sourceGrid}>
-          {sources.map((src) => (
-            <button
-              key={src.id}
-              className={`${styles.sourceCard} ${selectedSource === src.id ? styles.selected : ''}`}
-              onClick={() => setSelectedSource(src.id)}
-            >
-              <img src={src.thumbnailDataUrl} alt={src.name} className={styles.sourceThumb} />
-              <span className={styles.sourceName}>{src.name}</span>
-            </button>
-          ))}
-        </div>
+        {sources.length === 0 ? (
+          <p className={styles.hint}>No windows found. Open a window and try refreshing.</p>
+        ) : (
+          <div className={styles.sourceGrid}>
+            {sources.map((src) => (
+              <button
+                key={src.id}
+                className={`${styles.sourceCard} ${selectedSource === src.id ? styles.selected : ''}`}
+                onClick={() => setSelectedSource(src.id)}
+              >
+                <img src={src.thumbnailDataUrl} alt={src.name} className={styles.sourceThumb} />
+                <span className={styles.sourceName}>{src.name}</span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className={styles.settingsRow}>
         <div className={styles.field}>
-          <label className={styles.label}>Scroll steps</label>
+          <label className={styles.label}>Max scrolls</label>
           <input
             type="number"
-            value={scrollCount}
-            onChange={(e) => setScrollCount(Number(e.target.value))}
-            min={2}
-            max={50}
+            value={maxScrolls}
+            onChange={(e) => setMaxScrolls(Number(e.target.value))}
+            min={5}
+            max={100}
             className={styles.input}
           />
         </div>
@@ -201,13 +331,23 @@ function ScrollCapture({ onBack }: ScrollCaptureProps) {
       </div>
 
       <p className={styles.hint}>
-        Scroll manually in the target window while frames are being captured.
-        Each frame will be stitched into a single tall image.
+        The app will auto-scroll the target window and capture each new section.
+        Frames are stitched into a single tall image. Stops automatically when
+        the bottom is reached or after max scrolls.
       </p>
 
-      <button className={styles.startBtn} onClick={startCapture} disabled={!selectedSource}>
-        Start Scroll Capture
-      </button>
+      <div className={styles.actionRow}>
+        <button className={styles.startBtn} onClick={startCapture} disabled={!selectedSource}>
+          Start Scroll Capture
+        </button>
+        <button
+          className={styles.refreshBtn}
+          onClick={() => loadSources()}
+          title="Refresh window list"
+        >
+          Refresh
+        </button>
+      </div>
     </div>
   );
 }

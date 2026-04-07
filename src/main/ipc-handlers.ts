@@ -6,7 +6,7 @@ import type { AppSettings, ScheduledTask } from '../shared/types';
 import { getSettings, setSettings, getHistory, addHistory, deleteHistory } from './store';
 import { captureFullscreen, captureWindowById, getSources } from './capture/screenshot';
 import { startVideoFile, writeVideoChunk, stopVideoFile, checkDiskSpace } from './capture/video-writer';
-import { startScrollCapture, addScrollFrame, finishScrollCapture } from './capture/scroll-capture';
+import { startScrollCapture, addScrollFrame, finishScrollCapture, simulateScrollDown, cleanupScroll } from './capture/scroll-capture';
 import { createScheduledTask, cancelScheduledTask } from './scheduler';
 import { getMainWindow, createMainWindow, closeRegionWindows, getRegionDisplayData } from './windows';
 import { unregisterHotkeys, registerHotkeys } from './hotkeys';
@@ -74,17 +74,23 @@ export function setupIpcHandlers(): void {
   });
 
   // Scroll capture handlers
-  ipcMain.handle(IPC_CHANNELS.SCROLL_START, async (_event, _sourceId: string) => {
-    startScrollCapture();
+  ipcMain.handle(IPC_CHANNELS.SCROLL_START, async (_event, sourceId: string) => {
+    await startScrollCapture(sourceId);
     return true;
   });
 
   ipcMain.handle(IPC_CHANNELS.SCROLL_FRAME, async (_event, frameData: ArrayBuffer) => {
-    addScrollFrame(Buffer.from(frameData));
+    const result = addScrollFrame(Buffer.from(frameData));
+    return result; // { isNew: boolean }
+  });
+
+  ipcMain.handle('scroll:simulate', async () => {
+    await simulateScrollDown();
     return true;
   });
 
   ipcMain.handle(IPC_CHANNELS.SCROLL_DONE, async () => {
+    cleanupScroll();
     return await finishScrollCapture();
   });
 
@@ -139,6 +145,22 @@ export function setupIpcHandlers(): void {
     return true;
   });
 
+  // Read image as data URL (for renderer to display local files)
+  ipcMain.handle(IPC_CHANNELS.READ_IMAGE, async (_event, imagePath: string) => {
+    try {
+      const buffer = fs.readFileSync(imagePath);
+      const ext = path.extname(imagePath).toLowerCase();
+      let mime = 'image/png';
+      if (ext === '.jpg' || ext === '.jpeg') mime = 'image/jpeg';
+      else if (ext === '.bmp') mime = 'image/bmp';
+      else if (ext === '.gif') mime = 'image/gif';
+      else if (ext === '.webp') mime = 'image/webp';
+      return `data:${mime};base64,${buffer.toString('base64')}`;
+    } catch {
+      return null;
+    }
+  });
+
   // System handlers
   ipcMain.handle(IPC_CHANNELS.GET_DISK_SPACE, async (_event, targetPath: string) => {
     return await checkDiskSpace(targetPath);
@@ -154,6 +176,24 @@ export function setupIpcHandlers(): void {
     const mainWin = getMainWindow();
     if (mainWin) mainWin.hide();
     return true;
+  });
+
+  ipcMain.handle('window:maximize-toggle', async () => {
+    const mainWin = getMainWindow();
+    if (mainWin) {
+      if (mainWin.isMaximized()) {
+        mainWin.unmaximize();
+      } else {
+        mainWin.maximize();
+      }
+      return mainWin.isMaximized();
+    }
+    return false;
+  });
+
+  ipcMain.handle('window:is-maximized', async () => {
+    const mainWin = getMainWindow();
+    return mainWin ? mainWin.isMaximized() : false;
   });
 
   ipcMain.handle(IPC_CHANNELS.CLOSE_APP, async () => {

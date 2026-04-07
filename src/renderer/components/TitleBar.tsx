@@ -3,10 +3,17 @@ import styles from './TitleBar.module.css';
 
 function TitleBar() {
   const [appVersion, setAppVersion] = useState('');
+  const [maximized, setMaximized] = useState(false);
 
   useEffect(() => {
     window.electronAPI.getAppVersion().then(setAppVersion);
+    window.electronAPI.isMaximized().then(setMaximized);
   }, []);
+
+  async function handleMaximize() {
+    const isMax = await window.electronAPI.maximizeToggle();
+    setMaximized(isMax);
+  }
 
   return (
     <div className={styles.titleBar}>
@@ -25,6 +32,13 @@ function TitleBar() {
           title="Minimize to tray"
         >
           &#x2500;
+        </button>
+        <button
+          className={styles.controlBtn}
+          onClick={handleMaximize}
+          title={maximized ? 'Restore' : 'Maximize'}
+        >
+          {maximized ? '\u29C9' : '\u25A1'}
         </button>
         <button
           className={`${styles.controlBtn} ${styles.closeBtn}`}
